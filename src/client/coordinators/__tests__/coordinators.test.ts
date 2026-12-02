@@ -384,6 +384,77 @@ test('message dispatch keeps the user messageContextInfo on a quoted typed text 
     assert.equal(decoded.messageContextInfo?.messageSecret?.byteLength, 32)
 })
 
+test('message dispatch stamps mediatype=sticker and quotes inside a raw audio sticker wrapper', async () => {
+    const sticker: Proto.IMessage = {
+        stickerMessage: { mimetype: 'image/webp', isLottie: true, audioMessage: {} }
+    }
+    const input: Proto.IMessage = { audioStickerMessage: { message: sticker } }
+    let published: BinaryNode | undefined
+    let sentPlaintext: Uint8Array | undefined
+    const stop = new Error('stop after publish')
+    const coordinator = createMessageDispatchCoordinator(new WaGroupMetadataMemoryStore(), {
+        meJid: '5511000000000@s.whatsapp.net',
+        buildMessageContent: (content) =>
+            buildMediaMessageContent(
+                { logger: createNoopLogger() } as unknown as WaMediaMessageOptions,
+                content
+            ),
+        signalStore: { getRegistrationInfo: async () => null },
+        fanoutResolver: { resolveGroupParticipantDeviceJids: async () => [] },
+        retryTracker: {
+            track: async (_meta: unknown, publish: () => Promise<unknown>) => publish()
+        },
+        messageClient: {
+            publishNode: async (node: BinaryNode) => {
+                published = node
+                throw stop
+            }
+        },
+        senderKeyManager: {
+            prepareGroupEncryption: async (
+                _groupJid: string,
+                _sender: unknown,
+                plaintext: Uint8Array
+            ) => {
+                sentPlaintext = plaintext
+                return {
+                    distributionMessage: {},
+                    ciphertext: { ciphertext: new Uint8Array(1) },
+                    keyId: 1
+                }
+            }
+        }
+    })
+
+    await assert.rejects(
+        () =>
+            coordinator.sendMessage('120363000000000001@g.us', input, {
+                expirationSeconds: 60,
+                quote: {
+                    remoteJid: '120363000000000001@g.us',
+                    id: 'QUOTED',
+                    fromMe: false,
+                    participant: '5511888888888@s.whatsapp.net'
+                }
+            }),
+        stop
+    )
+
+    assert.equal(published?.attrs.type, 'media')
+    const enc = (published?.content as BinaryNode[]).find((child) => child.tag === 'enc')
+    assert.equal(enc?.attrs.mediatype, 'sticker')
+
+    const decoded = proto.Message.decode(unpadPkcs7(sentPlaintext!))
+    assert.equal(
+        decoded.audioStickerMessage?.message?.stickerMessage?.contextInfo?.stanzaId,
+        'QUOTED'
+    )
+    assert.equal(decoded.audioStickerMessage?.message?.stickerMessage?.contextInfo?.expiration, 60)
+    assert.equal(decoded.audioStickerMessage?.message?.stickerMessage?.isLottie, true)
+    assert.deepEqual(input, { audioStickerMessage: { message: sticker } })
+    assert.equal(sticker.stickerMessage?.contextInfo, undefined)
+})
+
 test('message dispatch publishes a form_message flow with a bare native_flow name', async () => {
     let published: BinaryNode | undefined
     const stop = new Error('stop after publish')
@@ -1213,6 +1284,37 @@ test('app-state mutation coordinator flushes queued mutations while sync is in-f
     assert.equal(syncCalls[1].length, 1)
     assert.equal(JSON.parse(syncCalls[0][0].index)[0], 'mute')
     assert.equal(JSON.parse(syncCalls[1][0].index)[0], 'pin_v1')
+})
+
+test('app-state mutation coordinator accepts the legacy index arg name of a renamed one', async () => {
+    const syncCalls: (readonly WaAppStateMutationInput[])[] = []
+    const coordinator = new WaAppStateMutationCoordinator({
+        serverClock: { nowMs: () => 1_000, nowSeconds: () => 1 },
+        logger: createNoopLogger(),
+        messageStore: new WaMessageMemoryStore(),
+        ...fakeSyncImpl(async (options = {}) => {
+            const pendingMutations = options.pendingMutations ?? []
+            syncCalls.push(pendingMutations)
+            return buildAppStateSyncResult(pendingMutations, WA_APP_STATE_COLLECTION_STATES.SUCCESS)
+        })
+    })
+
+    const legacyFirst = { schema: 'LabelEdit', id: '7', labelId: undefined, name: 'a' } as const
+    const legacyLast = { schema: 'LabelEdit', labelId: undefined, id: '7', name: 'a' } as const
+
+    await coordinator.set({ schema: 'LabelEdit', labelId: '7', name: 'a' })
+    await coordinator.set({ schema: 'LabelEdit', id: '7', name: 'a' })
+    await coordinator.set(legacyFirst)
+    await coordinator.set(legacyLast)
+    await coordinator.set({ schema: 'LabelEdit', labelId: '7', id: '9', name: 'a' } as never)
+    await coordinator.remove({ schema: 'BusinessBroadcastCampaign', campaign: 'c1' })
+
+    assert.equal(syncCalls.length, 6)
+    assert.equal(syncCalls[0][0].index, JSON.stringify(['label_edit', '7']))
+    for (let i = 1; i < 5; i += 1) {
+        assert.deepEqual(syncCalls[i][0], syncCalls[0][0])
+    }
+    assert.equal(syncCalls[5][0].index, JSON.stringify(['business_broadcast_campaign', 'c1']))
 })
 
 test('app-state mutation coordinator emits pin + archive mutations when pinning chat', async () => {

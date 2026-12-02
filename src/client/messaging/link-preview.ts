@@ -33,7 +33,9 @@ const INLINE_THUMBNAIL_MAX_BYTES = 64 * 1024
 
 const THUMBNAIL_UPLOAD_MAX_ATTEMPTS = 3
 
-const THUMBNAIL_UPLOAD_BASE_DELAY_MS = 250
+const THUMBNAIL_UPLOAD_BASE_DELAY_MS = 350
+const THUMBNAIL_UPLOAD_MAX_DELAY_MS = 15_000
+
 /**
  * Where the preview is published. `chat` uploads the HQ thumbnail encrypted;
  * `newsletter` uploads it in the clear, since channel media is not encrypted.
@@ -126,6 +128,7 @@ async function resolveBytesThumbnailFields(
             return { ...inlineFields, ...hqFields }
         } catch (error) {
             const isLastAttempt = attempt === THUMBNAIL_UPLOAD_MAX_ATTEMPTS
+
             if (isLastAttempt) {
                 deps.logger.warn('link preview thumbnail upload failed', {
                     attempt,
@@ -135,9 +138,15 @@ async function resolveBytesThumbnailFields(
                 })
                 break
             }
+
             const delayMs =
-                THUMBNAIL_UPLOAD_BASE_DELAY_MS * 2 ** (attempt - 1) * (0.5 + Math.random())
-            deps.logger.warn('retrying failed link preview thumbnail upload ', {
+                Math.min(
+                    THUMBNAIL_UPLOAD_BASE_DELAY_MS * 2 ** (attempt - 1),
+                    THUMBNAIL_UPLOAD_MAX_DELAY_MS
+                ) *
+                (0.5 + Math.random())
+
+            deps.logger.info('retrying failed link preview thumbnail upload ', {
                 attempt,
                 maxAttempts: THUMBNAIL_UPLOAD_MAX_ATTEMPTS,
                 delayMs: Math.round(delayMs),

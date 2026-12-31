@@ -1,0 +1,53 @@
+name: publish-fork
+
+# Publica a branch `fixes` já compilada no GitHub Packages como @santosl2/zapo-js.
+# Versão = major.minor.(patch * 1000 + número da execução), ex.: 1.14.0 -> 1.14.1.
+# Não usa sufixo de pre-release: "1.14.0-x" não satisfaz os peers "zapo-js: ^1.0.0".
+
+on:
+    push:
+        branches:
+            - fixes
+
+permissions: {}
+
+concurrency:
+    group: publish-fork
+    cancel-in-progress: false
+
+jobs:
+    publish:
+        if: github.repository == 'Santosl2/zapo'
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        permissions:
+            contents: write # cria a tag fork-v*
+            packages: write
+
+        steps:
+            - uses: actions/checkout@v4
+
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 24
+                  cache: npm
+                  registry-url: https://npm.pkg.github.com
+
+            - name: install dependencies
+              run: npm ci --ignore-scripts
+
+            - name: set fork name and version
+              id: meta
+              run: node ./scripts/prepare-fork-publish.cjs "$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+
+            # O backend usa esta tag para compilar o addon Rust do mesmo commit.
+            - name: tag commit
+              run: |
+                  git tag "fork-v${{ steps.meta.outputs.version }}"
+                  git push origin "fork-v${{ steps.meta.outputs.version }}"
+
+            # `npm publish` roda o `prepare`, que compila o projeto.
+            - name: publish
+              run: npm publish --registry=https://npm.pkg.github.com
+              env:
+                  NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

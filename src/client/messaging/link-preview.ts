@@ -25,10 +25,16 @@ import type {
     WaLinkPreviewThumbnailStream
 } from '@message/addons/link-preview/types'
 import { proto } from '@proto'
+import { delay } from '@util/async'
 import type { ServerClock } from '@util/clock'
 import { toError } from '@util/primitives'
 
 const INLINE_THUMBNAIL_MAX_BYTES = 64 * 1024
+
+const THUMBNAIL_UPLOAD_MAX_ATTEMPTS = 3
+
+const THUMBNAIL_UPLOAD_BASE_DELAY_MS = 350
+const THUMBNAIL_UPLOAD_MAX_DELAY_MS = 15_000
 
 /**
  * Where the preview is published. `chat` uploads the HQ thumbnail encrypted;
@@ -115,15 +121,42 @@ async function resolveBytesThumbnailFields(
     if (deps.options.uploadHqThumbnail === false) {
         return inlineFields
     }
-    try {
-        const hqFields = await uploadHqFromBytes(deps, thumbnail)
-        return { ...inlineFields, ...hqFields }
-    } catch (error) {
-        deps.logger.warn('link preview thumbnail upload failed', {
-            message: toError(error).message
-        })
-        return inlineFields
+
+    for (let attempt = 1; attempt <= THUMBNAIL_UPLOAD_MAX_ATTEMPTS; attempt += 1) {
+        try {
+            const hqFields = await uploadHqFromBytes(deps, thumbnail)
+            return { ...inlineFields, ...hqFields }
+        } catch (error) {
+            const isLastAttempt = attempt === THUMBNAIL_UPLOAD_MAX_ATTEMPTS
+
+            if (isLastAttempt) {
+                deps.logger.warn('link preview thumbnail upload failed', {
+                    attempt,
+                    maxAttempts: THUMBNAIL_UPLOAD_MAX_ATTEMPTS,
+                    message: toError(error).message,
+                    error
+                })
+                break
+            }
+
+            const delayMs =
+                Math.min(
+                    THUMBNAIL_UPLOAD_BASE_DELAY_MS * 2 ** (attempt - 1),
+                    THUMBNAIL_UPLOAD_MAX_DELAY_MS
+                ) *
+                (0.5 + Math.random())
+
+            deps.logger.info('retrying failed link preview thumbnail upload ', {
+                attempt,
+                maxAttempts: THUMBNAIL_UPLOAD_MAX_ATTEMPTS,
+                delayMs: Math.round(delayMs),
+                error,
+                message: toError(error).message
+            })
+            await delay(delayMs)
+        }
     }
+    return inlineFields
 }
 
 async function resolveStreamThumbnailFields(
@@ -254,6 +287,7 @@ async function uploadPlaintextHq(
     return {
         thumbnailDirectPath: parsed.direct_path,
         thumbnailSha256: upload.fileSha256,
+        jpegThumbnail: source as Uint8Array,
         ...(dimensions.width !== undefined ? { thumbnailWidth: dimensions.width } : {}),
         ...(dimensions.height !== undefined ? { thumbnailHeight: dimensions.height } : {})
     }

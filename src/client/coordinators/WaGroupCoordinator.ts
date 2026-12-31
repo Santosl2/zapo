@@ -103,6 +103,7 @@ export interface WaGroupMetadata {
     readonly appealUpdateTime?: number
     readonly linkedParentJid?: string
     readonly participants: readonly WaGroupParticipant[]
+    readonly ownerParticipants: readonly WaGroupParticipant[]
 }
 
 export interface WaGroupJoinViaLinkResult {
@@ -472,22 +473,29 @@ export interface WaGroupCoordinator {
 
 type WaGroupParticipantChangeAction = 'add' | 'remove' | 'promote' | 'demote'
 
-function parseGroupParticipants(node: BinaryNode): readonly WaGroupParticipant[] {
+function parseGroupParticipants(node: BinaryNode): {
+    readonly participants: readonly WaGroupParticipant[]
+    readonly ownerParticipants: readonly WaGroupParticipant[]
+} {
     const parsed = parseGroupEventParticipants(node)
     const participants = new Array<WaGroupParticipant>(parsed.length)
+    const ownerParticipants = new Array<WaGroupParticipant>(parsed.length)
     let participantsCount = 0
+    let ownerParticipantsCount = 0
     for (let index = 0; index < parsed.length; index += 1) {
         const participant = parsed[index]
         if (!participant.jid) {
             continue
         }
         const type = participant.role ?? WA_GROUP_PARTICIPANT_TYPES.REGULAR
-        participants[participantsCount] = {
+        const isAdmin =
+            type === WA_GROUP_PARTICIPANT_TYPES.SUPERADMIN ||
+            type === WA_GROUP_PARTICIPANT_TYPES.ADMIN
+
+        const participantData = {
             jid: participant.jid,
             type,
-            isAdmin:
-                type === WA_GROUP_PARTICIPANT_TYPES.ADMIN ||
-                type === WA_GROUP_PARTICIPANT_TYPES.SUPERADMIN,
+            isAdmin,
             isSuperAdmin: type === WA_GROUP_PARTICIPANT_TYPES.SUPERADMIN,
             lid: participant.lidJid,
             phoneNumber: participant.phoneJid,
@@ -495,10 +503,20 @@ function parseGroupParticipants(node: BinaryNode): readonly WaGroupParticipant[]
             username: participant.username,
             expirationSeconds: participant.expirationSeconds
         }
+
+        participants[participantsCount] = participantData
         participantsCount += 1
+        if (isAdmin) {
+            ownerParticipants[ownerParticipantsCount] = participantData
+            ownerParticipantsCount += 1
+        }
     }
     participants.length = participantsCount
-    return participants
+    ownerParticipants.length = ownerParticipantsCount
+    return {
+        participants,
+        ownerParticipants
+    }
 }
 
 const APPEAL_STATUSES = new Set(['approved', 'in_review', 'none', 'rejected'])
@@ -627,6 +645,8 @@ function parseGroupMetadata(node: BinaryNode): WaGroupMetadata {
     const memberLinkModeNode = findNodeChild(target, 'member_link_mode')
     const memberShareNode = findNodeChild(target, 'member_share_group_history_mode')
 
+    const { participants, ownerParticipants } = parseGroupParticipants(target)
+
     return {
         ...commons,
         owner: attrs.creator ?? attrs.owner,
@@ -671,7 +691,8 @@ function parseGroupMetadata(node: BinaryNode): WaGroupMetadata {
         appealUpdateTime: appealUpdateTimeNode?.attrs.value
             ? Number(appealUpdateTimeNode.attrs.value)
             : undefined,
-        participants: parseGroupParticipants(target)
+        participants,
+        ownerParticipants
     }
 }
 
@@ -1170,7 +1191,7 @@ export function createGroupCoordinator(options: WaGroupCoordinatorOptions): WaGr
             const result = await queryWithContext('community.linkedGroupsParticipants', node)
             assertIqResult(result, 'community.linkedGroupsParticipants')
             const container = findNodeChild(result, 'linked_groups_participants')
-            return container ? parseGroupParticipants(container) : []
+            return container ? parseGroupParticipants(container).participants : []
         },
 
         fetchSubGroups: async (communityJid) => {

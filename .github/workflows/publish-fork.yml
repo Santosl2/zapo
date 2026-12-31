@@ -1,8 +1,9 @@
 name: publish-fork
 
 # Publica a branch `fixes` já compilada no GitHub Packages como @santosl2/zapo-js.
-# Versão = major.minor.(patch * 1000 + número da execução), ex.: 1.14.0 -> 1.14.1.
-# Não usa sufixo de pre-release: "1.14.0-x" não satisfaz os peers "zapo-js: ^1.0.0".
+# Versão = versão do zapo + -fixes.<número da execução>, ex.: 1.14.0-fixes.2.
+# Pre-release não satisfaz os peers "zapo-js: ^1.0.0" dos @zapo-js/*: quem instala
+# precisa de `overrides` no package.json.
 
 on:
     push:
@@ -48,6 +49,6 @@ jobs:
 
             # `npm publish` roda o `prepare`, que compila o projeto.
             - name: publish
-              run: npm publish --registry=https://npm.pkg.github.com
+              run: npm publish --tag latest --registry=https://npm.pkg.github.com
               env:
                   NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
